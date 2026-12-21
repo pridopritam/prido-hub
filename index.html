@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PRIDO Hub & APK Directory</title>
+  <meta name="google-site-verification" content="OHiOIcagDpyeSp9KePBgmu0Dbdd2MkbvrRmLYOjMZN8" />
+  
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Inter Font -->
@@ -314,7 +316,7 @@
           </svg>
           Founder Reports Queue
         </h2>
-        <span class="text-xs text-slate-400">Stored locally for moderation</span>
+        <span class="text-xs text-slate-400">Stored in Supabase for moderation</span>
       </div>
       <div id="reportsList" class="space-y-2.5"></div>
     </section>
@@ -365,13 +367,14 @@
     </div>
   </div>
 
-    <!-- ===================== REPORT APK MODAL ===================== -->
+  <!-- ===================== REPORT APK MODAL ===================== -->
   <div id="reportModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
     <div class="glass-strong modal-enter w-full max-w-md rounded-2xl p-5 sm:p-6">
       <h3 class="text-lg font-extrabold text-white mb-1">Report APK</h3>
       <p id="reportTargetName" class="text-xs text-[#38bdf8] mb-3 truncate"></p>
       <label class="block text-xs font-medium text-sky-200 mb-1">Reason for report</label>
-      <textarea id="reportReason" rows="3" placeholder="Broken link, malware, outdated build..." class="w-full rounded-xl bg-slate-950/75 border border-sky-400/25 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#00d4ff] mb-4"></textarea>
+      <textarea id="reportReason" rows="3" maxlength="500" placeholder="Broken link, malware, outdated build..." class="w-full rounded-xl bg-slate-950/75 border border-sky-400/25 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#00d4ff] mb-3"></textarea>
+      <p id="reportMsg" class="hidden mb-3 text-xs rounded-xl px-3.5 py-2 font-medium"></p>
       <div class="flex justify-end gap-2">
         <button id="cancelReportBtn" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition">Cancel</button>
         <button id="submitReportBtn" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-amber-500 hover:bg-amber-600 text-slate-950 transition">Submit Report</button>
@@ -385,28 +388,16 @@
     const BUCKET = 'apks';
     const FOUNDER_EMAIL = 'pridopritam.co@gmail.com';
 
-    const STORAGE_KEYS = {
-      mod: 'prido_apk_mod_v1',
-      reports: 'prido_apk_reports_v1',
-      links: 'prido_apk_links_v1',
-    };
-
-    const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
     let currentUser = null;
     let allApks = [];
+    let loadError = '';
     let selectedFile = null;
     let reportTarget = null;
 
-    const loadJson = (key, fallback) => {
-      try { return JSON.parse(localStorage.getItem(key) || JSON.stringify(fallback)); }
-      catch { return fallback; }
-    };
-    const saveJson = (key, val) => localStorage.setItem(key, JSON.stringify(val));
-
-    let modMap = loadJson(STORAGE_KEYS.mod, {});
-    let reportsList = loadJson(STORAGE_KEYS.reports, []);
-    let linkApks = loadJson(STORAGE_KEYS.links, []);
+    let modMap = {};
+    let reportsList = [];
 
     const $ = (id) => document.getElementById(id);
     const isFounder = () => (currentUser?.email || '').toLowerCase() === FOUNDER_EMAIL.toLowerCase();
@@ -449,6 +440,10 @@
       return { appName: name, version: 'latest', category: 'APK', notes: '', fileName: name };
     }
 
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+
     function isValidHttpUrl(raw) {
       try {
         const u = new URL(raw.trim());
@@ -477,20 +472,20 @@
 
     function renderReports() {
       const box = $('reportsList');
-      $('statReports').textContent = reportsList.length;
+      $('statReports').textContent = isFounder() ? reportsList.length : '—';
 
       if (!reportsList.length) {
         box.innerHTML = `<p class="text-xs text-slate-400">No open reports.</p>`;
         return;
       }
 
-      box.innerHTML = reportsList.map((r, idx) => `
+      box.innerHTML = reportsList.map((r) => `
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-950/65 border border-rose-400/20 px-3.5 py-2.5 text-xs">
           <div>
-            <span class="font-bold text-amber-300">${r.appName}</span>
-            <span class="text-slate-400">· ${r.reason}</span>
+            <span class="font-bold text-amber-300">${esc(r.appName)}</span>
+            <span class="text-slate-400">· ${esc(r.reason)}</span>
           </div>
-          <button data-dismiss-report="${idx}" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-200 font-semibold">
+          <button data-dismiss-report="${esc(r.id)}" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-200 font-semibold">
             Dismiss
           </button>
         </div>
@@ -501,20 +496,27 @@
       const icon = $('refreshIcon');
       icon.classList.add('animate-spin');
 
-      const { data, error } = await sb.storage.from(BUCKET).list('', {
-        limit: 100,
-        sortBy: { column: 'created_at', order: 'desc' },
-      });
+      const [storageRes, linksRes, modsRes, reportsRes] = await Promise.all([
+        supabaseClient.storage.from(BUCKET).list('', {
+          limit: 100,
+          sortBy: { column: 'created_at', order: 'desc' },
+        }),
+        supabaseClient.from('apk_links').select('*').order('created_at', { ascending: false }),
+        supabaseClient.from('apk_mods').select('*'),
+        isFounder()
+          ? supabaseClient.from('apk_reports').select('*').order('created_at', { ascending: false })
+          : Promise.resolve({ data: [], error: null }),
+      ]);
 
       icon.classList.remove('animate-spin');
 
-      const storageItems = error
+      const storageItems = storageRes.error
         ? []
-        : (data || [])
+        : (storageRes.data || [])
             .filter((f) => f.name && !f.name.endsWith('/'))
             .map((f) => {
               const meta = parseFileName(f.name);
-              const { data: pub } = sb.storage.from(BUCKET).getPublicUrl(f.name);
+              const { data: pub } = supabaseClient.storage.from(BUCKET).getPublicUrl(f.name);
               return {
                 id: f.name,
                 source: 'storage',
@@ -525,17 +527,47 @@
               };
             });
 
-      const linkItems = linkApks.map((item) => ({
-        id: item.id,
+      if (modsRes.error) {
+        console.error('apk_mods fetch failed:', modsRes.error);
+        showMsg($('uploadMsg'), `Could not load Pin/Flash data: ${modsRes.error.message}`, true);
+      } else {
+        modMap = {};
+        (modsRes.data || []).forEach((m) => {
+          modMap[m.apk_id] = { pinned: Boolean(m.pinned), flashed: Boolean(m.flashed) };
+        });
+      }
+
+      if (reportsRes.error) {
+        console.error('apk_reports fetch failed:', reportsRes.error);
+        showMsg($('uploadMsg'), `Could not load reports: ${reportsRes.error.message}`, true);
+      } else {
+        reportsList = (reportsRes.data || []).map((r) => ({
+          id: r.id,
+          apkId: r.apk_id,
+          appName: r.app_name,
+          reason: r.reason,
+          at: Date.parse(r.created_at || 0) || 0,
+        }));
+      }
+      renderReports();
+
+      loadError = linksRes.error ? linksRes.error.message : '';
+      if (linksRes.error) {
+        console.error('apk_links fetch failed:', linksRes.error);
+        showMsg($('uploadMsg'), `Could not load APK links: ${linksRes.error.message}`, true);
+      }
+
+      const linkItems = (linksRes.data || []).map((row) => ({
+        id: row.id,
         source: 'link',
-        appName: item.appName,
-        version: item.version,
-        category: item.category || 'Link',
-        notes: item.notes || '',
-        fileName: item.url,
-        url: item.url,
+        appName: row.name,
+        version: row.version,
+        category: row.category || 'Tools',
+        notes: row.notes || '',
+        fileName: row.apk_url,
+        url: row.apk_url,
         size: 0,
-        createdAt: item.createdAt || 0,
+        createdAt: Date.parse(row.created_at || 0) || 0,
       }));
 
       allApks = [...storageItems, ...linkItems].sort((a, b) => {
@@ -552,12 +584,12 @@
     function renderGrid() {
       const q = ($('searchInput').value || '').trim().toLowerCase();
       const filtered = allApks.filter((a) =>
-        `${a.appName} ${a.version} ${a.category} ${a.fileName}`.toLowerCase().includes(q)
+        `${a.appName} ${a.version} ${a.category} ${a.notes} ${a.fileName}`.toLowerCase().includes(q)
       );
 
       const grid = $('apkGrid');
       if (!filtered.length) {
-        grid.innerHTML = `<div class="glass rounded-2xl p-6 text-center text-sm text-sky-300/75 md:col-span-2 lg:col-span-3">No matching APKs found.</div>`;
+        grid.innerHTML = `<div class="glass rounded-2xl p-6 text-center text-sm text-sky-300/75 md:col-span-2 lg:col-span-3">${!allApks.length && loadError ? 'Could not load APK links: ' + esc(loadError) : 'No matching APKs found.'}</div>`;
         return;
       }
 
@@ -573,27 +605,27 @@
               <div class="flex flex-wrap items-center gap-1.5 mb-2">
                 ${mod.pinned ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cyan-500/20 text-[#00d4ff] border border-cyan-400/40">PINNED</span>` : ''}
                 ${mod.flashed ? `<span class="badge-flash text-[10px] font-extrabold px-2 py-0.5 rounded-full">FLASH</span>` : ''}
-                <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-sky-200 border border-sky-400/20">${item.category}</span>
+                <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-sky-200 border border-sky-400/20">${esc(item.category)}</span>
               </div>
-              <h3 class="text-base font-extrabold text-white truncate">${item.appName}</h3>
-              <p class="text-xs text-sky-300/80">${item.version} · ${sizeMb}</p>
-              ${item.notes ? `<p class="text-xs text-slate-300 mt-1.5 line-clamp-2">${item.notes}</p>` : ''}
+              <h3 class="text-base font-extrabold text-white truncate">${esc(item.appName)}</h3>
+              <p class="text-xs text-sky-300/80">${esc(item.version)} · ${sizeMb}</p>
+              ${item.notes ? `<p class="text-xs text-slate-300 mt-1.5 line-clamp-2">${esc(item.notes)}</p>` : ''}
             </div>
 
             <div class="space-y-2">
               <div class="flex items-center gap-2">
-                <a href="${item.url}" target="_blank" rel="noopener noreferrer" ${item.source === 'storage' ? `download="${item.fileName}"` : ''} class="neon-btn flex-1 py-2 px-3 rounded-xl text-xs font-bold text-center">
+                <a href="${esc(isValidHttpUrl(item.url) ? item.url : '#')}" target="_blank" rel="noopener noreferrer" ${item.source === 'storage' ? `download="${esc(item.fileName)}"` : ''} class="neon-btn flex-1 py-2 px-3 rounded-xl text-xs font-bold text-center">
                   Download
                 </a>
-                <button data-report-id="${item.id}" data-report-name="${item.appName}" class="px-3 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-400/35 transition">
+                <button data-report-id="${esc(item.id)}" data-report-name="${esc(item.appName)}" class="px-3 py-2 rounded-xl text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-400/35 transition">
                   Report
                 </button>
               </div>
               ${founder ? `
                 <div class="grid grid-cols-3 gap-1.5 pt-1">
-                  <button data-mod="pin" data-id="${item.id}" class="py-1.5 rounded-lg text-[11px] font-bold bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-400/30">${mod.pinned ? 'Unpin' : 'Pin'}</button>
-                  <button data-mod="flash" data-id="${item.id}" class="py-1.5 rounded-lg text-[11px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-[#00d4ff] border border-cyan-400/35">${mod.flashed ? 'Unflash' : 'Flash'}</button>
-                  <button data-mod="delete" data-id="${item.id}" data-source="${item.source}" class="py-1.5 rounded-lg text-[11px] font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-400/35">Delete</button>
+                  <button data-mod="pin" data-id="${esc(item.id)}" class="py-1.5 rounded-lg text-[11px] font-bold bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-400/30">${mod.pinned ? 'Unpin' : 'Pin'}</button>
+                  <button data-mod="flash" data-id="${esc(item.id)}" class="py-1.5 rounded-lg text-[11px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-[#00d4ff] border border-cyan-400/35">${mod.flashed ? 'Unflash' : 'Flash'}</button>
+                  <button data-mod="delete" data-id="${esc(item.id)}" data-source="${esc(item.source)}" class="py-1.5 rounded-lg text-[11px] font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-400/35">Delete</button>
                 </div>
               ` : ''}
             </div>
@@ -604,7 +636,7 @@
 
     // Auth
     $('googleBtn').addEventListener('click', async () => {
-      const { error } = await sb.auth.signInWithOAuth({
+      const { error } = await supabaseClient.auth.signInWithOAuth({
         provider: 'google',
         options: { redirectTo: window.location.origin + window.location.pathname },
       });
@@ -612,7 +644,7 @@
     });
 
     $('loginBtn').addEventListener('click', async () => {
-      const { error } = await sb.auth.signInWithPassword({
+      const { error } = await supabaseClient.auth.signInWithPassword({
         email: $('authEmail').value.trim(),
         password: $('authPassword').value,
       });
@@ -620,7 +652,7 @@
     });
 
     $('signupBtn').addEventListener('click', async () => {
-      const { error } = await sb.auth.signUp({
+      const { error } = await supabaseClient.auth.signUp({
         email: $('authEmail').value.trim(),
         password: $('authPassword').value,
       });
@@ -628,7 +660,7 @@
     });
 
     $('magicBtn').addEventListener('click', async () => {
-      const { error } = await sb.auth.signInWithOtp({
+      const { error } = await supabaseClient.auth.signInWithOtp({
         email: $('authEmail').value.trim(),
         options: { emailRedirectTo: window.location.origin + window.location.pathname },
       });
@@ -639,7 +671,7 @@
     $('logoutBtn').addEventListener('click', () => $('logoutModal').classList.remove('hidden'));
     $('cancelLogoutBtn').addEventListener('click', () => $('logoutModal').classList.add('hidden'));
     $('confirmLogoutBtn').addEventListener('click', async () => {
-      await sb.auth.signOut();
+      await supabaseClient.auth.signOut();
       $('logoutModal').classList.add('hidden');
     });
 
@@ -679,7 +711,7 @@
       const storageName = `${appName}__${version}__${category}__${notes}__${Date.now()}_${sanitizePart(selectedFile.name)}`;
 
       showMsg($('uploadMsg'), 'Uploading APK...');
-      const { error } = await sb.storage.from(BUCKET).upload(storageName, selectedFile, {
+      const { error } = await supabaseClient.storage.from(BUCKET).upload(storageName, selectedFile, {
         contentType: 'application/vnd.android.package-archive',
         upsert: false,
       });
@@ -693,24 +725,33 @@
       await loadApks();
     });
 
-    // Add APK by link fallback
+    // Add APK by link -> live insert into Supabase table apk_links
     $('addLinkBtn').addEventListener('click', async () => {
       if (!isFounder()) return showMsg($('uploadMsg'), 'Founder access required.', true);
       const url = $('apkLinkInput').value.trim();
       if (!isValidHttpUrl(url)) return showMsg($('uploadMsg'), 'Enter a valid http:// or https:// APK link.', true);
 
-      linkApks.push({
-        id: `link_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        appName: ($('appName').value || 'PRIDO App').trim(),
+      const btn = $('addLinkBtn');
+      btn.disabled = true;
+      showMsg($('uploadMsg'), 'Saving APK link...');
+
+      const { error } = await supabaseClient.from('apk_links').insert({
+        name: ($('appName').value || 'PRIDO App').trim(),
         version: ($('appVersion').value || 'v1.0.0').trim(),
-        category: $('appCategory').value || 'Link',
+        category: $('appCategory').value || 'Tools',
         notes: ($('appNotes').value || '').trim(),
-        url,
-        createdAt: Date.now(),
+        apk_url: url,
       });
-      saveJson(STORAGE_KEYS.links, linkApks);
+
+      btn.disabled = false;
+
+      if (error) {
+        console.error('apk_links insert failed:', error);
+        return showMsg($('uploadMsg'), `Could not add link: ${error.message}`, true);
+      }
+
       $('apkLinkInput').value = '';
-      showMsg($('uploadMsg'), 'APK link added to directory.');
+      showMsg($('uploadMsg'), 'APK link added and live for all users.');
       await loadApks();
     });
 
@@ -721,6 +762,7 @@
         reportTarget = { id: reportBtn.dataset.reportId, appName: reportBtn.dataset.reportName };
         $('reportTargetName').textContent = `${reportTarget.appName} (${reportTarget.id})`;
         $('reportReason').value = '';
+        $('reportMsg').classList.add('hidden');
         $('reportModal').classList.remove('hidden');
         return;
       }
@@ -731,61 +773,108 @@
       const action = modBtn.dataset.mod;
       const id = modBtn.dataset.id;
       const source = modBtn.dataset.source;
-      modMap[id] = modMap[id] || { pinned: false, flashed: false };
-
-      if (action === 'pin') {
-        modMap[id].pinned = !modMap[id].pinned;
-        saveJson(STORAGE_KEYS.mod, modMap);
-        return loadApks();
-      }
-      if (action === 'flash') {
-        modMap[id].flashed = !modMap[id].flashed;
-        saveJson(STORAGE_KEYS.mod, modMap);
+      if (action === 'pin' || action === 'flash') {
+        const cur = modMap[id] || { pinned: false, flashed: false };
+        const next = {
+          pinned: action === 'pin' ? !cur.pinned : cur.pinned,
+          flashed: action === 'flash' ? !cur.flashed : cur.flashed,
+        };
+        const { error } = await supabaseClient
+          .from('apk_mods')
+          .upsert({ apk_id: id, ...next, updated_at: new Date().toISOString() }, { onConflict: 'apk_id' });
+        if (error) {
+          console.error('apk_mods upsert failed:', error);
+          return showMsg($('uploadMsg'), `Pin/Flash failed: ${error.message}`, true);
+        }
         return loadApks();
       }
       if (action === 'delete') {
         if (source === 'storage') {
-          const { error } = await sb.storage.from(BUCKET).remove([id]);
+          const { error } = await supabaseClient.storage.from(BUCKET).remove([id]);
           if (error) return alert('Delete failed: ' + error.message);
         } else {
-          linkApks = linkApks.filter((x) => x.id !== id);
-          saveJson(STORAGE_KEYS.links, linkApks);
+          const { data: deleted, error } = await supabaseClient
+            .from('apk_links')
+            .delete()
+            .eq('id', id)
+            .select();
+          if (error) return showMsg($('uploadMsg'), `Delete failed: ${error.message}`, true);
+          if (!deleted || !deleted.length) {
+            return showMsg($('uploadMsg'), 'Delete failed: not authorized or entry not found.', true);
+          }
         }
-        delete modMap[id];
-        saveJson(STORAGE_KEYS.mod, modMap);
+        const { error: modDelError } = await supabaseClient.from('apk_mods').delete().eq('apk_id', id);
+        if (modDelError) console.error('apk_mods cleanup failed:', modDelError);
+        showMsg($('uploadMsg'), 'APK entry deleted.');
         await loadApks();
       }
     });
 
     $('cancelReportBtn').addEventListener('click', () => $('reportModal').classList.add('hidden'));
-    $('submitReportBtn').addEventListener('click', () => {
+    $('submitReportBtn').addEventListener('click', async () => {
       if (!reportTarget) return;
       const reason = ($('reportReason').value || '').trim() || 'Reported by user';
-      reportsList.unshift({ id: reportTarget.id, appName: reportTarget.appName, reason, at: Date.now() });
-      saveJson(STORAGE_KEYS.reports, reportsList);
-      $('reportModal').classList.add('hidden');
-      renderReports();
+      const btn = $('submitReportBtn');
+      btn.disabled = true;
+      showMsg($('reportMsg'), 'Submitting report...');
+
+      const { error } = await supabaseClient.from('apk_reports').insert({
+        apk_id: String(reportTarget.id),
+        app_name: reportTarget.appName,
+        reason,
+      });
+
+      btn.disabled = false;
+
+      if (error) {
+        console.error('apk_reports insert failed:', error);
+        return showMsg($('reportMsg'), `Report failed: ${error.message}`, true);
+      }
+
+      showMsg($('reportMsg'), 'Report submitted. Thank you!');
+      setTimeout(() => {
+        $('reportModal').classList.add('hidden');
+        $('reportMsg').classList.add('hidden');
+      }, 1200);
+      if (isFounder()) await loadApks();
     });
 
-    $('reportsList').addEventListener('click', (e) => {
+    $('reportsList').addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-dismiss-report]');
       if (!btn || !isFounder()) return;
-      reportsList.splice(Number(btn.dataset.dismissReport), 1);
-      saveJson(STORAGE_KEYS.reports, reportsList);
-      renderReports();
+
+      const { data: removed, error } = await supabaseClient
+        .from('apk_reports')
+        .delete()
+        .eq('id', btn.dataset.dismissReport)
+        .select();
+
+      if (error) return showMsg($('uploadMsg'), `Dismiss failed: ${error.message}`, true);
+      if (!removed || !removed.length) {
+        return showMsg($('uploadMsg'), 'Dismiss failed: not authorized or report not found.', true);
+      }
+      await loadApks();
     });
 
     $('searchInput').addEventListener('input', renderGrid);
     $('headerRefreshBtn').addEventListener('click', loadApks);
 
-    sb.auth.onAuthStateChange(async (_event, session) => {
+    // Live updates across users/devices (needs Realtime enabled on apk_links, apk_mods and apk_reports)
+    supabaseClient
+      .channel('apk_links_live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'apk_links' }, () => loadApks())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'apk_mods' }, () => loadApks())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'apk_reports' }, () => loadApks())
+      .subscribe();
+
+    supabaseClient.auth.onAuthStateChange(async (_event, session) => {
       currentUser = session?.user || null;
       updateUI();
       await loadApks();
     });
 
     (async () => {
-      const { data } = await sb.auth.getSession();
+      const { data } = await supabaseClient.auth.getSession();
       currentUser = data.session?.user || null;
       updateUI();
       await loadApks();
