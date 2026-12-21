@@ -231,6 +231,24 @@
       </div>
     </section>
 
+    <!-- FOUNDER ONLY: MEMBER UPLOADS SWITCH -->
+    <section id="memberToggleCard" class="hidden glass rounded-2xl p-4 sm:p-5 border border-sky-400/25">
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <h2 class="text-sm sm:text-base font-extrabold text-white">Member Uploads</h2>
+          <p id="memberToggleText" class="text-xs text-sky-300/75 mt-0.5"></p>
+        </div>
+        <button id="memberToggleBtn" type="button" role="switch" aria-checked="true" title="Member uploads ON/OFF" class="relative inline-flex h-8 w-16 shrink-0 items-center rounded-full border border-sky-400/40 transition">
+          <span id="memberToggleKnob" class="inline-block h-6 w-6 rounded-full bg-white shadow transition-transform"></span>
+        </button>
+      </div>
+    </section>
+
+    <!-- MEMBER NOTICE: uploads paused -->
+    <section id="uploadPausedNote" class="hidden glass rounded-2xl p-4 text-center text-xs sm:text-sm text-amber-200 border border-amber-400/30">
+      Member uploads abhi Founder ne band kiye hain. Aap APK download kar sakte hain; upload baad mein dobara chalu hoga.
+    </section>
+
     <!-- FOUNDER CONTROL PANEL: UPLOAD NEW APK -->
     <section id="uploadCard" class="hidden glass rounded-2xl p-5 sm:p-6 border border-amber-400/30">
       <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -367,7 +385,7 @@
     </div>
   </div>
 
- <!-- ===================== REPORT APK MODAL ===================== -->
+  <!-- ===================== REPORT APK MODAL ===================== -->
   <div id="reportModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
     <div class="glass-strong modal-enter w-full max-w-md rounded-2xl p-5 sm:p-6">
       <h3 class="text-lg font-extrabold text-white mb-1">Report APK</h3>
@@ -393,6 +411,7 @@
     let currentUser = null;
     let allApks = [];
     let loadError = '';
+    let memberUploadsEnabled = true;
     let selectedFile = null;
     let reportTarget = null;
 
@@ -469,7 +488,17 @@
 
       $('authCard').classList.toggle('hidden', loggedIn);
       $('logoutBtn').classList.toggle('hidden', !loggedIn);
-      $('uploadCard').classList.toggle('hidden', !loggedIn);
+      const canUpload = loggedIn && (founder || memberUploadsEnabled);
+      $('uploadCard').classList.toggle('hidden', !canUpload);
+      $('uploadPausedNote').classList.toggle('hidden', !(loggedIn && !founder && !memberUploadsEnabled));
+      $('memberToggleCard').classList.toggle('hidden', !founder);
+      const tBtn = $('memberToggleBtn');
+      tBtn.setAttribute('aria-checked', String(memberUploadsEnabled));
+      tBtn.style.background = memberUploadsEnabled ? 'linear-gradient(135deg, #00d4ff, #0284c7)' : 'rgba(30, 41, 59, 0.9)';
+      $('memberToggleKnob').style.transform = memberUploadsEnabled ? 'translateX(2.25rem)' : 'translateX(0.25rem)';
+      $('memberToggleText').textContent = memberUploadsEnabled
+        ? 'ON: Members apna APK (file ya link) upload kar sakte hain.'
+        : 'OFF: Sirf aap (Founder) upload kar sakte hain.';
       $('founderCard').classList.toggle('hidden', !founder);
 
       renderReports();
@@ -502,7 +531,7 @@
       const icon = $('refreshIcon');
       icon.classList.add('animate-spin');
 
-      const [storageRes, linksRes, modsRes, reportsRes] = await Promise.all([
+      const [storageRes, linksRes, modsRes, reportsRes, settingsRes] = await Promise.all([
         supabaseClient.storage.from(BUCKET).list('', {
           limit: 100,
           sortBy: { column: 'created_at', order: 'desc' },
@@ -512,6 +541,7 @@
         isFounder()
           ? supabaseClient.from('apk_reports').select('*').order('created_at', { ascending: false })
           : Promise.resolve({ data: [], error: null }),
+        supabaseClient.from('prido_hub_settings').select('*').eq('key', 'member_uploads').maybeSingle(),
       ]);
 
       icon.classList.remove('animate-spin');
@@ -541,6 +571,12 @@
         (modsRes.data || []).forEach((m) => {
           modMap[m.apk_id] = { pinned: Boolean(m.pinned), flashed: Boolean(m.flashed) };
         });
+      }
+
+      if (settingsRes.error) {
+        console.error('prido_hub_settings fetch failed:', settingsRes.error);
+      } else {
+        memberUploadsEnabled = settingsRes.data ? settingsRes.data.value === 'on' : true;
       }
 
       if (reportsRes.error) {
@@ -585,7 +621,7 @@
       });
 
       $('statTotal').textContent = allApks.length;
-      renderGrid();
+      updateUI();
     }
 
     function renderGrid() {
@@ -711,6 +747,7 @@
     // Publish APK file
     $('uploadBtn').addEventListener('click', async () => {
       if (!currentUser) return showMsg($('uploadMsg'), 'Please login to add an APK.', true);
+      if (!isFounder() && !memberUploadsEnabled) return showMsg($('uploadMsg'), 'Member uploads are currently paused by the Founder.', true);
       if (!selectedFile) return showMsg($('uploadMsg'), 'Select an .apk file or use Add by Link.', true);
 
       const isApk = selectedFile.name.toLowerCase().endsWith('.apk') || selectedFile.type === 'application/vnd.android.package-archive';
@@ -740,6 +777,7 @@
     // Add APK by link -> live insert into Supabase table apk_links
     $('addLinkBtn').addEventListener('click', async () => {
       if (!currentUser) return showMsg($('uploadMsg'), 'Please login to add an APK.', true);
+      if (!isFounder() && !memberUploadsEnabled) return showMsg($('uploadMsg'), 'Member uploads are currently paused by the Founder.', true);
       const url = $('apkLinkInput').value.trim();
       if (!isValidHttpUrl(url)) return showMsg($('uploadMsg'), 'Enter a valid http:// or https:// APK link.', true);
 
@@ -874,6 +912,29 @@
       await loadApks();
     });
 
+    // Founder switch: member uploads ON / OFF (also enforced by Supabase RLS)
+    $('memberToggleBtn').addEventListener('click', async () => {
+      if (!isFounder()) return;
+      const next = !memberUploadsEnabled;
+      const btn = $('memberToggleBtn');
+      btn.disabled = true;
+
+      const { error } = await supabaseClient
+        .from('prido_hub_settings')
+        .upsert({ key: 'member_uploads', value: next ? 'on' : 'off' }, { onConflict: 'key' });
+
+      btn.disabled = false;
+
+      if (error) {
+        console.error('prido_hub_settings upsert failed:', error);
+        return showMsg($('uploadMsg'), `Could not change Member Uploads: ${error.message}`, true);
+      }
+
+      memberUploadsEnabled = next;
+      updateUI();
+      showMsg($('uploadMsg'), next ? 'Member uploads are now ON.' : 'Member uploads are now OFF.');
+    });
+
     $('searchInput').addEventListener('input', renderGrid);
     $('headerRefreshBtn').addEventListener('click', loadApks);
 
@@ -883,6 +944,7 @@
       .on('postgres_changes', { event: '*', schema: 'public', table: 'apk_links' }, () => loadApks())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'apk_mods' }, () => loadApks())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'apk_reports' }, () => loadApks())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'prido_hub_settings' }, () => loadApks())
       .subscribe();
 
     supabaseClient.auth.onAuthStateChange(async (_event, session) => {
