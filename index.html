@@ -190,7 +190,7 @@
         <div class="text-center mb-5">
           <h2 class="text-lg sm:text-xl font-extrabold text-white">Sign in to PRIDO Hub</h2>
           <p class="text-xs sm:text-sm text-sky-300/75 mt-1">
-            Aap bina login kiye bhi sabhi public APKs download kar sakte hain. Account ya Founder controls ke liye login karein.
+            Aap bina login kiye bhi sabhi public APKs download kar sakte hain. Apna APK upload karne ke liye login karein.
           </p>
         </div>
 
@@ -239,11 +239,11 @@
             <span class="text-amber-300">★</span> Upload New APK to Bucket (<code class="text-[#38bdf8] text-sm">apks</code>)
           </h2>
           <p class="text-xs text-sky-300/75 mt-0.5">
-            Founder verified: <span id="founderEmailText" class="text-amber-300 font-semibold"></span>
+            Signed in as: <span id="founderEmailText" class="text-amber-300 font-semibold"></span>
           </p>
         </div>
-        <span class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40">
-          FOUNDER ONLY
+        <span id="uploadRoleBadge" class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40">
+          MEMBER
         </span>
       </div>
 
@@ -367,7 +367,7 @@
     </div>
   </div>
 
-  <!-- ===================== REPORT APK MODAL ===================== -->
+ <!-- ===================== REPORT APK MODAL ===================== -->
   <div id="reportModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
     <div class="glass-strong modal-enter w-full max-w-md rounded-2xl p-5 sm:p-6">
       <h3 class="text-lg font-extrabold text-white mb-1">Report APK</h3>
@@ -420,12 +420,17 @@
     function parseFileName(name) {
       const parts = name.split('__');
       if (parts.length >= 5) {
+        let fileName = parts.slice(4).join('__');
+        let ownerId = null;
+        const m = fileName.match(/^(\d+)_u-([0-9a-f-]{36})_(.*)$/i);
+        if (m) { ownerId = m[2]; fileName = `${m[1]}_${m[3]}`; }
         return {
           appName: parts[0].replace(/_/g, ' '),
           version: parts[1],
           category: parts[2],
           notes: parts[3].replace(/_/g, ' '),
-          fileName: parts.slice(4).join('__'),
+          fileName,
+          ownerId,
         };
       }
       if (parts.length >= 3) {
@@ -459,11 +464,12 @@
 
       $('userBadge').textContent = loggedIn ? currentUser.email : 'Guest Mode';
       $('statRole').textContent = founder ? 'Founder' : loggedIn ? 'Member' : 'Guest';
-      $('founderEmailText').textContent = FOUNDER_EMAIL;
+      $('founderEmailText').textContent = currentUser?.email || '';
+      $('uploadRoleBadge').textContent = founder ? 'FOUNDER' : 'MEMBER';
 
       $('authCard').classList.toggle('hidden', loggedIn);
       $('logoutBtn').classList.toggle('hidden', !loggedIn);
-      $('uploadCard').classList.toggle('hidden', !founder);
+      $('uploadCard').classList.toggle('hidden', !loggedIn);
       $('founderCard').classList.toggle('hidden', !founder);
 
       renderReports();
@@ -568,6 +574,7 @@
         url: row.apk_url,
         size: 0,
         createdAt: Date.parse(row.created_at || 0) || 0,
+        ownerId: row.user_id || null,
       }));
 
       allApks = [...storageItems, ...linkItems].sort((a, b) => {
@@ -597,6 +604,7 @@
 
       grid.innerHTML = filtered.map((item) => {
         const mod = modMap[item.id] || {};
+        const canDelete = founder || Boolean(currentUser && item.ownerId && item.ownerId === currentUser.id);
         const sizeMb = item.size ? `${(item.size / (1024 * 1024)).toFixed(1)} MB` : item.source === 'link' ? 'External Link' : 'APK';
 
         return `
@@ -626,6 +634,10 @@
                   <button data-mod="pin" data-id="${esc(item.id)}" class="py-1.5 rounded-lg text-[11px] font-bold bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-400/30">${mod.pinned ? 'Unpin' : 'Pin'}</button>
                   <button data-mod="flash" data-id="${esc(item.id)}" class="py-1.5 rounded-lg text-[11px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-[#00d4ff] border border-cyan-400/35">${mod.flashed ? 'Unflash' : 'Flash'}</button>
                   <button data-mod="delete" data-id="${esc(item.id)}" data-source="${esc(item.source)}" class="py-1.5 rounded-lg text-[11px] font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-400/35">Delete</button>
+                </div>
+              ` : canDelete ? `
+                <div class="pt-1">
+                  <button data-mod="delete" data-id="${esc(item.id)}" data-source="${esc(item.source)}" class="w-full py-1.5 rounded-lg text-[11px] font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-400/35">Delete my APK</button>
                 </div>
               ` : ''}
             </div>
@@ -698,7 +710,7 @@
 
     // Publish APK file
     $('uploadBtn').addEventListener('click', async () => {
-      if (!isFounder()) return showMsg($('uploadMsg'), 'Founder access required.', true);
+      if (!currentUser) return showMsg($('uploadMsg'), 'Please login to add an APK.', true);
       if (!selectedFile) return showMsg($('uploadMsg'), 'Select an .apk file or use Add by Link.', true);
 
       const isApk = selectedFile.name.toLowerCase().endsWith('.apk') || selectedFile.type === 'application/vnd.android.package-archive';
@@ -708,7 +720,7 @@
       const version = sanitizePart($('appVersion').value || 'v1.0.0');
       const category = sanitizePart($('appCategory').value || 'Tools');
       const notes = sanitizePart($('appNotes').value || 'Release');
-      const storageName = `${appName}__${version}__${category}__${notes}__${Date.now()}_${sanitizePart(selectedFile.name)}`;
+      const storageName = `${appName}__${version}__${category}__${notes}__${Date.now()}_u-${currentUser.id}_${sanitizePart(selectedFile.name)}`;
 
       showMsg($('uploadMsg'), 'Uploading APK...');
       const { error } = await supabaseClient.storage.from(BUCKET).upload(storageName, selectedFile, {
@@ -727,7 +739,7 @@
 
     // Add APK by link -> live insert into Supabase table apk_links
     $('addLinkBtn').addEventListener('click', async () => {
-      if (!isFounder()) return showMsg($('uploadMsg'), 'Founder access required.', true);
+      if (!currentUser) return showMsg($('uploadMsg'), 'Please login to add an APK.', true);
       const url = $('apkLinkInput').value.trim();
       if (!isValidHttpUrl(url)) return showMsg($('uploadMsg'), 'Enter a valid http:// or https:// APK link.', true);
 
@@ -768,11 +780,12 @@
       }
 
       const modBtn = e.target.closest('[data-mod]');
-      if (!modBtn || !isFounder()) return;
+      if (!modBtn || !currentUser) return;
 
       const action = modBtn.dataset.mod;
       const id = modBtn.dataset.id;
       const source = modBtn.dataset.source;
+      if ((action === 'pin' || action === 'flash') && !isFounder()) return;
       if (action === 'pin' || action === 'flash') {
         const cur = modMap[id] || { pinned: false, flashed: false };
         const next = {
@@ -790,8 +803,11 @@
       }
       if (action === 'delete') {
         if (source === 'storage') {
-          const { error } = await supabaseClient.storage.from(BUCKET).remove([id]);
-          if (error) return alert('Delete failed: ' + error.message);
+          const { data: removed, error } = await supabaseClient.storage.from(BUCKET).remove([id]);
+          if (error) return showMsg($('uploadMsg'), `Delete failed: ${error.message}`, true);
+          if (!removed || !removed.length) {
+            return showMsg($('uploadMsg'), 'Delete failed: not authorized or file not found.', true);
+          }
         } else {
           const { data: deleted, error } = await supabaseClient
             .from('apk_links')
@@ -803,8 +819,10 @@
             return showMsg($('uploadMsg'), 'Delete failed: not authorized or entry not found.', true);
           }
         }
-        const { error: modDelError } = await supabaseClient.from('apk_mods').delete().eq('apk_id', id);
-        if (modDelError) console.error('apk_mods cleanup failed:', modDelError);
+        if (isFounder()) {
+          const { error: modDelError } = await supabaseClient.from('apk_mods').delete().eq('apk_id', id);
+          if (modDelError) console.error('apk_mods cleanup failed:', modDelError);
+        }
         showMsg($('uploadMsg'), 'APK entry deleted.');
         await loadApks();
       }
